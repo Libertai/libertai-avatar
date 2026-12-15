@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from apps.api.admin import is_protected, require_admin
 from apps.api.db import connect, json_column
+from apps.api.examples import examples_for
 
 router = APIRouter(tags=["scenarios"])
 
@@ -53,6 +54,7 @@ class ScenarioSummary(BaseModel):
     avatar: str | None = None
     greeting: str = ""
     speed: float = 1.0
+    suggestions: list[str] = Field(default_factory=list)
 
 
 class ScenariosResponse(BaseModel):
@@ -137,7 +139,8 @@ def save_scenario(scenario: Scenario) -> Scenario:
 
 
 def _summarize(scenario: Scenario) -> ScenarioSummary:
-    return ScenarioSummary(**scenario.model_dump(include=set(ScenarioSummary.model_fields)))
+    return ScenarioSummary(**scenario.model_dump(include=set(ScenarioSummary.model_fields)),
+                           suggestions=list(examples_for(scenario)))
 
 
 def _check_servers_exist(scenario: Scenario) -> None:

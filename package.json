@@ -6,11 +6,13 @@
     "apps/web"
   ],
   "scripts": {
+    "preview": "node apps/web/scripts/preview.mjs",
     "dev": "npm run dev --workspace @libertai-avatar/web",
     "build": "npm run build --workspace @libertai-avatar/web",
     "lint": "npm run lint --workspace @libertai-avatar/web",
     "test": "npm run test --workspace @libertai-avatar/web",
     "api:dev": "uvicorn apps.api.main:app --reload --host 0.0.0.0 --port 8000",
+    "voices": "python3 -m apps.api.install_voices",
     "api:test": "python3 -m pytest apps/api/tests"
   },
   "devDependencies": {

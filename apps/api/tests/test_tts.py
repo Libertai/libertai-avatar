@@ -207,7 +207,7 @@ async def test_speak_returns_audio_with_a_viseme_timeline(
     assert response.status_code == 200
     body = response.json()
     assert body["sample_rate"] == 22050
-    assert body["visemes"] == [{"viseme": "aa", "weight": 1.0, "start": 0.0, "end": 0.1}]
+    assert body["visemes"] == [{"phoneme": "ɑ", "viseme": "aa", "weight": 1.0, "start": 0.0, "end": 0.1}]
 
     with wave.open(io.BytesIO(base64.b64decode(body["audio"])), "rb") as wav_file:
         assert wav_file.getframerate() == 22050

@@ -1,16 +1,39 @@
 "use client";
 
-import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { Environment, Grid, OrbitControls, useGLTF } from "@react-three/drei";
-import { VRM, VRMLoaderPlugin, type VRMPose } from "@pixiv/three-vrm";
-import { LayoutGrid, Loader2, Mic, MicOff, Send, Settings, Square, Volume2, VolumeX } from "lucide-react";
+import {
+  ArrowUp,
+  ArrowUpRight,
+  AudioLines,
+  Box,
+  ChevronDown,
+  Headphones,
+  LayoutGrid,
+  Loader2,
+  Maximize,
+  MessageSquareText,
+  Mic,
+  MicOff,
+  Minimize,
+  Pizza,
+  Plane,
+  RotateCcw,
+  Settings,
+  Square,
+  Stethoscope,
+  Volume2,
+  VolumeX,
+  X,
+  Wrench
+} from "lucide-react";
+import dynamic from "next/dynamic";
+import Portrait from "./portrait";
+import WebGLStage from "./webgl-stage";
+import { PORTRAITS, builtInAvatar, humanPreview, portraitFor, portraitUrl } from "../lib/portraits";
 import Link from "next/link";
-import { ChangeEvent, Component, FormEvent, ReactNode, Suspense, useEffect, useRef, useState } from "react";
-import { AnimationMixer, Euler, Quaternion } from "three";
-import type { Group } from "three";
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
+import { articulationTrack, articulationAt, browserArticulation } from "../lib/articulation";
 import { sendChatMessage, type ToolCallRecord } from "../lib/chat";
-import { loadGestureClip } from "../lib/gestures";
-import type { ScenarioSummary } from "../lib/scenarios";
+import { fetchScenarios, type ScenarioSummary } from "../lib/scenarios";
 import {
   fetchServerVoices,
   languageLabel,
@@ -19,11 +42,13 @@ import {
   thinkingAloud,
   visemeWeightsAt,
   voicePreviewText,
-  VISEME_SHAPES,
   type ServerVoice,
   type Viseme
 } from "../lib/tts";
 import styles from "../app/page.module.css";
+
+const HumanStage = dynamic(() => import("./human-stage"), { ssr: false });
+const VrmStage = dynamic(() => import("./vrm-stage"), { ssr: false });
 
 type Role = "user" | "assistant";
 
@@ -32,10 +57,12 @@ type Engine = "browser" | "server";
 type Message = {
   role: Role;
   content: string;
+  toolCalls?: ToolCallRecord[];
+  demo?: boolean;
 };
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
-const DEFAULT_MODEL = process.env.NEXT_PUBLIC_LIBERTAI_MODEL ?? "hermes-3-8b-tee";
+const DEFAULT_MODEL = process.env.NEXT_PUBLIC_LIBERTAI_MODEL ?? "";
 
 const AVATAR_PRESETS = [
   {
@@ -58,7 +85,7 @@ const AVATAR_PRESETS = [
   }
 ] as const;
 
-const DEFAULT_VRM_URL = process.env.NEXT_PUBLIC_DEFAULT_VRM_URL ?? AVATAR_PRESETS[0].url;
+const DEFAULT_VRM_URL = process.env.NEXT_PUBLIC_DEFAULT_VRM_URL;
 const SPEECH_SPEEDS = [0.75, 1, 1.5] as const;
 const DEFAULT_LANGUAGE = "en-US";
 // Long enough that a fast reply never triggers it, short enough to cover a tool call.
@@ -73,46 +100,45 @@ function matchLanguage<T>(items: T[], language: string, tagOf: (item: T) => stri
   }
   return items.filter((item) => tagOf(item).split("-")[0] === base);
 }
-const idlePoseQuaternions = {
-  hips: new Quaternion(),
-  spine: new Quaternion(),
-  chest: new Quaternion(),
-  neck: new Quaternion(),
-  head: new Quaternion(),
-  leftShoulder: new Quaternion(),
-  rightShoulder: new Quaternion(),
-  leftUpperArm: new Quaternion(),
-  rightUpperArm: new Quaternion(),
-  leftLowerArm: new Quaternion(),
-  rightLowerArm: new Quaternion(),
-  leftHand: new Quaternion(),
-  rightHand: new Quaternion()
-};
+function Unavailable({ onFailure }: { onFailure: () => void }) {
+  useEffect(onFailure, [onFailure]);
+  return null;
+}
 
 export default function AvatarChat({ scenario }: { scenario?: ScenarioSummary }) {
-  const [messages, setMessages] = useState<Message[]>(
-    scenario?.greeting ? [{ role: "assistant", content: scenario.greeting }] : []
-  );
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [catalog, setCatalog] = useState<ScenarioSummary[]>([]);
+  const [task, setTask] = useState<ScenarioSummary>();
+  const active = scenario ?? task;
+  const [expanded, setExpanded] = useState(false);
+  const [progress, setProgress] = useState("");
+  const [partial, setPartial] = useState("");
+  const pending = useRef<AbortController | null>(null);
+  const log = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState("");
-  const [persona, setPersona] = useState("You are a helpful embodied AI avatar. Keep replies conversational and concise.");
+  const [persona, setPersona] = useState(
+    "You are a helpful embodied AI avatar. Keep replies conversational and concise."
+  );
   const [model, setModel] = useState(DEFAULT_MODEL);
-  const [avatarUrl, setAvatarUrl] = useState(scenario?.avatar ?? DEFAULT_VRM_URL);
+  const [avatarUrl, setAvatarUrl] = useState(
+    scenario?.avatar || DEFAULT_VRM_URL || `human:${portraitFor(scenario?.slug)}`
+  );
+  const [unavailable, setUnavailable] = useState(false);
   const [apiKey, setApiKey] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const muted = useRef(false);
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [hasWebgl, setHasWebgl] = useState<boolean | null>(null);
-
   const [speechRecognition, setSpeechRecognition] = useState<ReturnType<typeof getSpeechRecognition>>(null);
   const [avatarFileName, setAvatarFileName] = useState<string | null>(null);
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [voiceUri, setVoiceUri] = useState("");
   const [serverVoices, setServerVoices] = useState<ServerVoice[]>([]);
   const [serverVoiceId, setServerVoiceId] = useState(scenario?.voice ?? "");
-  const [enginePreference, setEnginePreference] = useState<Engine>(scenario?.voice ? "server" : "browser");
+  const [enginePreference, setEnginePreference] = useState<Engine | null>(null);
   const [speed, setSpeed] = useState(scenario?.speed ?? 1);
   const [language, setLanguage] = useState(scenario?.language ?? DEFAULT_LANGUAGE);
   const [speaker, setSpeaker] = useState(0);
@@ -128,43 +154,87 @@ export default function AvatarChat({ scenario }: { scenario?: ScenarioSummary })
   const prefixRef = useRef("");
   const micDotRef = useRef<HTMLSpanElement>(null);
   const micMeterRef = useRef<{ stream: MediaStream; context: AudioContext; frame: number } | null>(null);
+  const browserTrack = useRef<{ track: ReturnType<typeof browserArticulation>; startedAt: number } | null>(null);
   const audioRef = useRef<{
     context: AudioContext;
     source: AudioBufferSourceNode;
     analyser: AnalyserNode;
     visemes: Viseme[];
+    track: ReturnType<typeof articulationTrack>;
     startedAt: number;
   } | null>(null);
   const levelsRef = useRef<Uint8Array<ArrayBuffer>>(new Uint8Array(0));
 
   const canSpeak = voices.length > 0;
   const canListen = Boolean(speechRecognition);
+  const portrait = builtInAvatar(avatarUrl || "human:mira");
+  const is3D = !avatarUrl.startsWith("portrait:") && !unavailable;
+  const preview = is3D ? humanPreview : portraitUrl;
+  const toggleLabel = is3D ? "Switch to portrait" : "Switch to 3D";
   const selectedPreset = AVATAR_PRESETS.find((preset) => preset.url === avatarUrl);
 
+  const name = portrait?.name ?? selectedPreset?.name ?? "Avatar";
+  const thumbnail = portrait ? preview(portrait.id) : selectedPreset?.thumbnail;
+  const greeting = scenario?.greeting || `Hi, I’m ${name}! How can I help you today?`;
+  const prompts = active
+    ? (active.suggestions?.map((text) => ({ text, source: active })) ?? [])
+    : ["flights", "pizzeria", "telecom"].flatMap((slug) => {
+        const source = catalog.find((s) => s.slug === slug);
+        const text = source?.suggestions?.[0];
+        return source && text ? [{ text, source }] : [];
+      });
   const languages = [
     ...new Set([
+      language,
+      DEFAULT_LANGUAGE,
       ...serverVoices.map((voice) => toBcp47(voice.language)),
       ...voices.map((voice) => voice.lang)
     ])
-  ].sort();
+  ]
+    .filter(Boolean)
+    .sort();
 
   const browserVoicesForLanguage = matchLanguage(voices, language, (voice) => voice.lang);
   const serverVoicesForLanguage = matchLanguage(serverVoices, language, (voice) => toBcp47(voice.language));
   const selectedVoice =
     browserVoicesForLanguage.find((voice) => voice.voiceURI === voiceUri) ?? browserVoicesForLanguage[0];
+  const defaultSpeaker =
+    portrait?.id === "jade"
+      ? "en_US-lessac-high"
+      : portrait?.id === "mira"
+        ? "en_US-amy-medium"
+        : "en_US-ryan-high";
   const selectedServerVoice =
-    serverVoicesForLanguage.find((voice) => voice.id === serverVoiceId) ?? serverVoicesForLanguage[0];
+    serverVoicesForLanguage.find((voice) => voice.id === (serverVoiceId || defaultSpeaker)) ??
+    serverVoicesForLanguage[0];
 
-  // Fall back to the server whenever the browser has no voice for the chosen language.
-  const engine: Engine = enginePreference === "browser" && !selectedVoice ? "server" : enginePreference;
+  // Prefer locally timed speech and fall back when a language has only one engine.
+  const preferred = enginePreference ?? (selectedServerVoice ? "server" : "browser");
+  const engine: Engine =
+    preferred === "browser" ? (selectedVoice ? "browser" : "server") : selectedServerVoice ? "server" : "browser";
   const canPlayVoice = engine === "browser" ? Boolean(selectedVoice) : Boolean(selectedServerVoice);
 
   useEffect(() => {
-    setHasWebgl(canUseWebgl());
+    if (!scenario)
+      void fetchScenarios(API_BASE_URL)
+        .then(setCatalog)
+        .catch(() => setCatalog([]));
     setSpeechRecognition(() => getSpeechRecognition());
     fetchServerVoices(API_BASE_URL)
       .then(setServerVoices)
       .catch(() => setServerVoices([]));
+  }, [scenario]);
+
+  useEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [messages, partial, progress, error]);
+
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setExpanded(false);
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
   }, []);
 
   useEffect(() => {
@@ -185,6 +255,11 @@ export default function AvatarChat({ scenario }: { scenario?: ScenarioSummary })
 
   useEffect(() => {
     return () => {
+      pending.current?.abort();
+      pending.current = null;
+      turnRef.current = -1;
+      recognitionRef.current?.abort();
+      recognitionRef.current = null;
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current);
       }
@@ -216,6 +291,8 @@ export default function AvatarChat({ scenario }: { scenario?: ScenarioSummary })
       objectUrlRef.current = null;
       setAvatarFileName(null);
     }
+    stopSpeaking();
+    setUnavailable(false);
     setAvatarUrl(url);
   }
 
@@ -256,59 +333,100 @@ export default function AvatarChat({ scenario }: { scenario?: ScenarioSummary })
     event.target.value = "";
   }
 
-  async function sendMessage(content: string) {
-    const trimmed = content.trim();
-    if (!trimmed || isLoading) {
-      return;
-    }
-
+  function reset() {
+    pending.current?.abort();
+    pending.current = null;
     stopDictation();
+    stopSpeaking();
+    setTask(undefined);
+    setMessages([]);
     setToolCalls([]);
+    setIsLoading(false);
+    setError(null);
+    setDraft("");
+    setPartial("");
+  }
 
+  async function sendMessage(content: string, source = active) {
+    const trimmed = content.trim();
+    source ??= catalog.find((item) => item.suggestions?.includes(trimmed));
+    if (!trimmed || pending.current) return;
+    stopDictation();
+    stopSpeaking();
+    if (!scenario) setTask(source);
+    const controller = new AbortController();
+    pending.current = controller;
+    setToolCalls([]);
     const nextMessages: Message[] = [...messages, { role: "user", content: trimmed }];
     setMessages(nextMessages);
     setDraft("");
     setError(null);
+    setPartial("");
+    setProgress("Thinking");
     setIsLoading(true);
-
-    // A scenario that calls tools leaves the avatar silent for seconds. Say what a real
-    // person would say while they look something up. The turn counter lets a reply that
-    // lands first discard the filler, whose own synthesis would otherwise resolve later
-    // and cut the answer off.
-    const turn = (turnRef.current += 1);
-    const filler = scenario
+    const turn = turnRef.current;
+    const filler = source
       ? window.setTimeout(() => {
-          if (turnRef.current === turn) {
-            speak(thinkingAloud(language), turn);
-          }
+          if (turnRef.current === turn) speak(thinkingAloud(language), turn);
         }, FILLER_DELAY_MS)
       : null;
 
     try {
-      const assistant = await sendChatMessage({
-        apiBaseUrl: API_BASE_URL,
-        apiKey,
-        persona: scenario ? "" : `${persona}\n\nReply in ${languageLabel(language)}.`,
-        model,
-        messages: nextMessages,
-        scenario: scenario?.slug
-      });
-      setToolCalls(assistant.toolCalls);
-      turnRef.current += 1;
+      const assistant = await sendChatMessage(
+        {
+          apiBaseUrl: API_BASE_URL,
+          apiKey,
+          persona: source ? "" : `${persona}\nYour name is ${name}. Reply in ${languageLabel(language)}.`,
+          model,
+          messages: nextMessages,
+          scenario: source?.slug
+        },
+        (event) => {
+          if (controller.signal.aborted) return;
+          if (event.type === "delta") setPartial((previous) => previous + event.text);
+          if (event.type === "route") {
+            setTask(catalog.find((item) => item.slug === event.slug));
+            setProgress(event.name);
+          }
+          if (event.type === "status") setProgress(event.text);
+          if (event.type !== "delta") setPartial("");
+          if (event.type === "tool_start") setProgress(`Running ${event.name.replaceAll("_", " ")}`);
+          if (event.type === "tool_end") setToolCalls((calls) => [...calls, event.call]);
+        },
+        controller.signal
+      );
+      if (controller.signal.aborted) return;
       setMessages([...nextMessages, assistant]);
+      stopSpeaking();
       speak(assistant.content);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to reach the avatar API.");
+      if (pending.current !== controller) return;
+      stopSpeaking();
+      setError(
+        controller.signal.aborted
+          ? "Stopped. Any completed actions still apply."
+          : err instanceof TypeError
+            ? "Cannot reach the avatar API. Check the server connection."
+            : err instanceof Error
+              ? err.message
+              : "The request failed."
+      );
       setMessages(messages);
+      setDraft((current) => current || trimmed);
+      if (!messages.length) setTask(undefined);
     } finally {
-      if (filler !== null) {
-        window.clearTimeout(filler);
+      if (filler !== null) window.clearTimeout(filler);
+      if (pending.current === controller) {
+        pending.current = null;
+        setPartial("");
+        setIsLoading(false);
       }
-      setIsLoading(false);
     }
   }
 
   function stopSpeaking() {
+    turnRef.current++;
+    browserTrack.current = null;
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
@@ -326,21 +444,23 @@ export default function AvatarChat({ scenario }: { scenario?: ScenarioSummary })
   }
 
   function speak(text: string, turn?: number) {
-    if (!voiceEnabled || !text.trim()) {
+    if (muted.current || !canPlayVoice || !text.trim()) {
       return;
     }
     utter(text, turn);
   }
 
-  function utter(text: string, turn?: number) {
+  function utter(text: string, turn = turnRef.current) {
+    if (turn !== turnRef.current) return;
+    stopSpeaking();
     if (engine === "server") {
-      void utterOnServer(text, turn);
+      void utterOnServer(text, turnRef.current);
       return;
     }
     utterInBrowser(text);
   }
 
-  async function utterOnServer(text: string, turn?: number) {
+  async function utterOnServer(text: string, turn: number) {
     if (!selectedServerVoice) {
       setError("No server voices are available. Add a Piper .onnx voice file to apps/api/voices.");
       return;
@@ -356,13 +476,15 @@ export default function AvatarChat({ scenario }: { scenario?: ScenarioSummary })
       });
       // The turn moved on while this was synthesizing: playing it now would stop whatever
       // is speaking and talk over the answer.
-      if (turn !== undefined && turnRef.current !== turn) {
+      if (turnRef.current !== turn) {
         return;
       }
-      stopSpeaking();
-
       const context = new AudioContext();
       const buffer = await context.decodeAudioData(speech.audio);
+      if (turnRef.current !== turn) {
+        void context.close();
+        return;
+      }
       const source = context.createBufferSource();
       const analyser = context.createAnalyser();
       analyser.fftSize = 256;
@@ -373,11 +495,13 @@ export default function AvatarChat({ scenario }: { scenario?: ScenarioSummary })
       analyser.connect(context.destination);
       source.onended = stopSpeaking;
 
+      const track = articulationTrack(speech.visemes);
       const startedAt = context.currentTime;
-      audioRef.current = { context, source, analyser, visemes: speech.visemes, startedAt };
+      audioRef.current = { context, source, analyser, visemes: speech.visemes, track, startedAt };
       setIsSpeaking(true);
       source.start();
     } catch (err) {
+      if (turnRef.current !== turn) return;
       stopSpeaking();
       setError(err instanceof Error ? err.message : "Server speech synthesis failed.");
     }
@@ -403,6 +527,15 @@ export default function AvatarChat({ scenario }: { scenario?: ScenarioSummary })
     return { aa: Math.min(1, (peak / 128) * 2.2), ih: 0, ou: 0, ee: 0, oh: 0 };
   }
 
+  function humanMouthShapes() {
+    const playing = audioRef.current;
+    if (playing?.track.length) {
+      return articulationAt(playing.track, playing.context.currentTime - playing.startedAt);
+    }
+    const browser = browserTrack.current;
+    return browser ? browser.track.sample((performance.now() - browser.startedAt) / 1000) : mouthShapes();
+  }
+
   function utterInBrowser(text: string) {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
       return;
@@ -414,27 +547,42 @@ export default function AvatarChat({ scenario }: { scenario?: ScenarioSummary })
       return;
     }
 
-    synth.cancel();
+    const turn = turnRef.current;
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.voice = selectedVoice;
     utterance.lang = selectedVoice.lang;
     utterance.rate = speed;
+    const track = browserArticulation(text, speed);
+    utterance.onboundary = (event) => {
+      const browser = browserTrack.current;
+      if (browser?.track === track && event.name === "word")
+        track.align(event.charIndex, (performance.now() - browser.startedAt) / 1000);
+    };
     utterance.onstart = () => {
+      if (turn !== turnRef.current) return;
+      browserTrack.current = { track, startedAt: performance.now() };
       setIsSpeaking(true);
       keepAliveRef.current = window.setInterval(() => synth.resume(), 10_000);
     };
-    utterance.onend = stopSpeaking;
+    utterance.onend = () => {
+      if (turn === turnRef.current) stopSpeaking();
+    };
     utterance.onerror = (event) => {
+      if (turn !== turnRef.current) return;
       stopSpeaking();
       setError(`Speech synthesis failed: ${event.error}`);
     };
 
-    window.setTimeout(() => synth.speak(utterance), 0);
+    synth.speak(utterance);
   }
 
-  async function startMicMeter() {
+  async function startMicMeter(recognition: SpeechRecognition) {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (recognition !== recognitionRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       const context = new AudioContext();
       const analyser = context.createAnalyser();
       analyser.fftSize = 256;
@@ -502,15 +650,18 @@ export default function AvatarChat({ scenario }: { scenario?: ScenarioSummary })
       return;
     }
 
+    stopSpeaking();
     const recognition = new speechRecognition();
     recognition.lang = language;
     recognition.interimResults = true;
     recognition.continuous = true;
     recognition.onstart = () => {
+      if (recognitionRef.current !== recognition) return;
       setIsListening(true);
-      void startMicMeter();
+      void startMicMeter(recognition);
     };
     recognition.onerror = (event: SpeechRecognitionErrorEvent) => {
+      if (recognitionRef.current !== recognition) return;
       recognitionRef.current = null;
       stopMicMeter();
       setIsListening(false);
@@ -528,6 +679,7 @@ export default function AvatarChat({ scenario }: { scenario?: ScenarioSummary })
       setDraft(transcriptRef.current);
     };
     recognition.onend = () => {
+      if (recognitionRef.current !== recognition) return;
       recognitionRef.current = null;
       stopMicMeter();
       setIsListening(false);
@@ -544,602 +696,523 @@ export default function AvatarChat({ scenario }: { scenario?: ScenarioSummary })
     void sendMessage(draft);
   }
 
+  const state = isListening ? "Listening" : isSpeaking ? "Speaking" : isLoading ? "Thinking" : "Ready";
+  const micLabel = !canListen
+    ? "Speech recognition unavailable"
+    : isListening
+      ? "Stop recording and send"
+      : "Start recording";
+  const voiceLabel = !canPlayVoice ? "Configure speech voices" : voiceEnabled ? "Mute voice" : "Enable voice";
+  const avatar = (
+    <span className={styles.face} style={{ backgroundImage: thumbnail ? `url(${thumbnail})` : undefined }} />
+  );
+  const displayed: Message[] = [{ role: "assistant", content: greeting }, ...messages];
+  const canSuggest = !isLoading && (!messages.length || messages.at(-1)?.demo);
+
+  function trace(calls: ToolCallRecord[]) {
+    return calls.map((call, index) => (
+      <details className={styles.trace} key={index}>
+        <summary>
+          <Wrench size={14} />
+          {call.name.replaceAll("_", " ")}
+          {call.failed && " (failed)"}
+          <ChevronDown size={14} />
+        </summary>
+        <code>{JSON.stringify(call.arguments)}</code>
+        <div dir="auto">{call.result}</div>
+      </details>
+    ));
+  }
+
   return (
     <main className={styles.shell}>
-      <section className={styles.stage} aria-label="Avatar stage">
-        {hasWebgl && avatarUrl.trim() ? (
-          <Canvas camera={{ position: [0, 0.72, 3.2], fov: 40 }}>
-            <color attach="background" args={["#111315"]} />
-            <CameraRig />
-            <ambientLight intensity={1.2} />
-            <directionalLight position={[2, 4, 3]} intensity={2.1} />
-            <AvatarErrorBoundary resetKey={avatarUrl} fallback={null}>
-              <Suspense fallback={null}>
-                <VrmAvatar
-                  url={avatarUrl}
-                  speaking={isSpeaking || isLoading}
-                  mouthShapes={mouthShapes}
-                  gestureUrl={gestureUrl}
-                  onGestureError={setError}
-                />
-              </Suspense>
-            </AvatarErrorBoundary>
-            <Grid
-              position={[0, -0.95, 0]}
-              args={[8, 8]}
-              cellColor="#3a454c"
-              sectionColor="#78d6b6"
-              fadeDistance={7}
-              fadeStrength={1}
+      <nav className={styles.nav}>
+        <Link className={styles.brand} href="/" aria-label="LibertAI Avatar home">
+          <svg width="35" height="35" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <path
+              d="M3 19C3 9 10 5 17 10L28 18C36 24 30 35 21 29L10 21C2 15 8 4 17 10"
+              stroke="#ad95ff"
+              strokeWidth="4.3"
+              strokeLinecap="round"
             />
-            <Environment preset="city" />
-            <OrbitControls enablePan={false} minDistance={1.8} maxDistance={5} target={[0, 0.25, 0]} />
-          </Canvas>
-        ) : null}
-        {avatarUrl.trim() && hasWebgl === false ? (
-          <AvatarPoster preset={selectedPreset} />
-        ) : null}
-        {!avatarUrl.trim() || hasWebgl === null ? <FallbackPortrait speaking={isSpeaking || isLoading} /> : null}
-      </section>
-
-      <aside className={styles.panel} aria-label="Avatar chat">
-        <header className={styles.header}>
-          <div>
-            <h1>{scenario?.name ?? "LibertAI Avatar"}</h1>
-            <p>{isLoading ? "Thinking" : isSpeaking ? "Speaking" : "Ready"}</p>
-          </div>
-          <div className={styles.headerActions}>
-            <Link className={styles.headerLink} href="/scenarios" title="All scenarios">
-              <LayoutGrid size={18} />
-            </Link>
-            <button
-              className={styles.iconButton}
-              type="button"
-              onClick={() => setSettingsOpen((value) => !value)}
-              title="Settings"
-            >
-              <Settings size={20} />
-            </button>
-          </div>
-        </header>
-
-        {settingsOpen ? (
-          <div className={styles.settings}>
-            {scenario ? (
-              <p className={styles.settingsNote}>
-                This scenario&apos;s persona, rules and dataset are configured on the server.{" "}
-                <Link href={`/scenarios/${scenario.slug}`}>Edit the scenario</Link>.
-              </p>
-            ) : (
-              <label>
-                Persona
-                <textarea value={persona} onChange={(event) => setPersona(event.target.value)} rows={3} />
-              </label>
-            )}
-            <label>
-              Model
-              <input value={model} onChange={(event) => setModel(event.target.value)} />
-            </label>
-            <label>
-              BYO LibertAI key
-              <input value={apiKey} onChange={(event) => setApiKey(event.target.value)} type="password" autoComplete="off" />
-            </label>
-            <label>
-              Language
-              <select
-                value={language}
-                onChange={(event) => {
-                  setLanguage(event.target.value);
-                  setVoiceUri("");
-                  setServerVoiceId("");
-                  setSpeaker(0);
-                }}
-              >
-                {(languages.length > 0 ? languages : [DEFAULT_LANGUAGE]).map((tag) => (
-                  <option key={tag} value={tag}>
-                    {languageLabel(tag)} ({tag})
-                  </option>
-                ))}
-              </select>
-              <small>Sets the voice, the microphone language, and the language the avatar replies in.</small>
-            </label>
-            <label>
-              Speech engine
-              <select value={enginePreference} onChange={(event) => setEnginePreference(event.target.value as Engine)}>
-                <option value="browser">Browser voices{canSpeak ? "" : " (unavailable)"}</option>
-                <option value="server">Server voices (Piper)</option>
-              </select>
-              {enginePreference === "browser" && engine === "server" ? (
-                <small>
-                  {canSpeak
-                    ? `This browser has no ${languageLabel(language)} voice, so the server engine is used instead.`
-                    : "This browser reports no voices, so the server engine is used instead."}
-                </small>
-              ) : null}
-            </label>
-            <label>
-              Voice
-              <div className={styles.voicePicker}>
-                {engine === "browser" ? (
-                  <select
-                    value={selectedVoice?.voiceURI ?? ""}
-                    onChange={(event) => setVoiceUri(event.target.value)}
-                    disabled={browserVoicesForLanguage.length === 0}
-                  >
-                    {browserVoicesForLanguage.length > 0 ? (
-                      browserVoicesForLanguage.map((voice) => (
-                        <option key={voice.voiceURI} value={voice.voiceURI}>
-                          {voice.name} — {voice.lang}
-                          {voice.localService ? "" : " (network)"}
-                        </option>
-                      ))
-                    ) : (
-                      <option value="">No voices detected</option>
-                    )}
-                  </select>
-                ) : (
-                  <select
-                    value={selectedServerVoice?.id ?? ""}
-                    onChange={(event) => {
-                      setServerVoiceId(event.target.value);
-                      setSpeaker(0);
-                    }}
-                    disabled={serverVoicesForLanguage.length === 0}
-                  >
-                    {serverVoicesForLanguage.length > 0 ? (
-                      serverVoicesForLanguage.map((voice) => (
-                        <option key={voice.id} value={voice.id}>
-                          {voice.name} — {voice.quality}
-                          {voice.speakers > 1 ? ` (${voice.speakers} speakers)` : ""}
-                        </option>
-                      ))
-                    ) : (
-                      <option value="">No server voices for this language</option>
-                    )}
-                  </select>
-                )}
+            <path
+              d="M33 17C33 27 26 31 19 26L8 18C0 12 6 1 15 7L26 15C34 21 28 32 19 26"
+              stroke="#dacbff"
+              strokeWidth="4.3"
+              strokeLinecap="round"
+            />
+          </svg>
+          <strong>LibertAI</strong>
+          <span>Avatar</span>
+        </Link>
+        <div className={styles.navActions}>
+          <Link href="/scenarios" title="Scenarios">
+            <LayoutGrid size={17} />
+            Scenarios
+          </Link>
+          <button type="button" onClick={() => dialog.current?.showModal()} aria-label="Settings" title="Settings">
+            <Settings size={19} />
+            <span>Settings</span>
+          </button>
+        </div>
+      </nav>
+      <div className={styles.workspace}>
+        <section className={expanded ? styles.expanded : styles.stage} aria-label="Avatar stage">
+          {portrait && is3D ? (
+            <div className={styles.model} style={{ backgroundImage: `url(${humanPreview(portrait.id)})` }}>
+              <WebGLStage resetKey={portrait.id} fallback={<Unavailable onFailure={() => setUnavailable(true)} />}>
+                <HumanStage
+                  id={portrait.id}
+                  speaking={isSpeaking}
+                  listening={isListening}
+                  thinking={isLoading}
+                  speed={speed}
+                  mouthShapes={humanMouthShapes}
+                />
+              </WebGLStage>
+            </div>
+          ) : portrait ? (
+            <Portrait
+              key={portrait.id}
+              id={portrait.id}
+              speaking={isSpeaking}
+              mouthShapes={mouthShapes}
+              speed={speed}
+            />
+          ) : (
+            <VrmStage
+              avatarUrl={avatarUrl}
+              isSpeaking={isSpeaking}
+              mouthShapes={mouthShapes}
+              gestureUrl={gestureUrl}
+              setError={setError}
+              fallback={<div className={styles.fallback}>3D avatar unavailable. Select a portrait below.</div>}
+            />
+          )}
+          <div className={styles.shade} />
+          <div className={styles.stageTop}>
+            <span className={styles.status} role="status">
+              <i />
+              {state}
+            </span>
+            <div className={styles.media}>
+              {portrait && (
                 <button
                   type="button"
-                  onClick={() => utter(voicePreviewText(language))}
-                  disabled={engine === "browser" ? !selectedVoice : !selectedServerVoice}
+                  className={styles.mode}
+                  aria-label={toggleLabel}
+                  title={unavailable ? "3D unavailable. Click to retry." : toggleLabel}
+                  onClick={() => {
+                    setUnavailable(false);
+                    setAvatarUrl(`${is3D ? "portrait" : "human"}:${portrait.id}`);
+                  }}
                 >
-                  Preview
+                  <Box size={16} />
+                  {is3D ? "3D" : "2D"}
+                </button>
+              )}
+              <button
+                type="button"
+                title={voiceLabel}
+                aria-label={voiceLabel}
+                onClick={() => {
+                  if (!canPlayVoice) return dialog.current?.showModal();
+                  if (voiceEnabled) stopSpeaking();
+                  muted.current = voiceEnabled;
+                  setVoiceEnabled(!voiceEnabled);
+                }}
+              >
+                {voiceEnabled && canPlayVoice ? <Volume2 size={19} /> : <VolumeX size={19} />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpanded(!expanded)}
+                title={expanded ? "Exit full screen" : "Expand avatar"}
+              >
+                {expanded ? <Minimize size={18} /> : <Maximize size={18} />}
+              </button>
+            </div>
+          </div>
+          <div className={styles.stageBottom}>
+            <div className={styles.identity}>
+              <h1>
+                {name}
+                <AudioLines size={25} className={isSpeaking ? styles.pulse : undefined} />
+              </h1>
+              <div>{active?.name ?? "AI assistant"}</div>
+            </div>
+            <div className={styles.switcher} role="group" aria-label="Choose avatar">
+              {PORTRAITS.map(({ id, name: label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  title={label}
+                  aria-label={`Choose ${label}`}
+                  aria-pressed={portrait?.id === id}
+                  onClick={() => selectAvatarUrl(`${is3D ? "human" : "portrait"}:${id}`)}
+                  style={{ backgroundImage: `url(${preview(id)})` }}
+                />
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <aside className={styles.panel} aria-label="Avatar chat">
+          <header className={styles.panelHead}>
+            <h2>
+              <MessageSquareText size={20} />
+              Conversation
+            </h2>
+            <button type="button" title="New conversation" aria-label="New conversation" onClick={reset}>
+              <RotateCcw size={17} />
+            </button>
+          </header>
+          <div className={styles.messages} ref={log} role="log">
+            {displayed.map((message, index) =>
+              message.role === "user" ? (
+                <article key={index} className={styles.userMessage} dir="auto">
+                  {message.content}
+                </article>
+              ) : (
+                <article key={index} className={styles.assistantMessage}>
+                  {avatar}
+                  <div>
+                    <div className={styles.sender}>
+                      {name}
+                      {message.demo && <small>Local demo</small>}
+                      {canPlayVoice && (
+                        <button type="button" title="Read aloud" onClick={() => utter(message.content)}>
+                          <Volume2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                    <div className={styles.bubble} dir="auto">
+                      {message.content}
+                    </div>
+                    {trace(message.toolCalls ?? [])}
+                  </div>
+                </article>
+              )
+            )}
+            {!isLoading && error && trace(toolCalls)}
+            {isLoading && (
+              <article className={styles.assistantMessage}>
+                {avatar}
+                <div>
+                  {trace(toolCalls)}
+                  {partial ? (
+                    <div className={styles.bubble} dir="auto">
+                      {partial}
+                    </div>
+                  ) : (
+                    <div className={styles.loading}>
+                      <Loader2 size={16} /> {progress}
+                    </div>
+                  )}
+                </div>
+              </article>
+            )}
+            {error && (
+              <div role="alert" className={styles.error}>
+                {error}
+                <button type="button" title="Dismiss" onClick={() => setError(null)}>
+                  <X size={16} />
                 </button>
               </div>
-            </label>
-            {engine === "server" && (selectedServerVoice?.speakers ?? 1) > 1 ? (
-              <label>
-                Speaker
-                <select value={speaker} onChange={(event) => setSpeaker(Number(event.target.value))}>
-                  {Array.from({ length: selectedServerVoice?.speakers ?? 1 }, (_, index) => (
-                    <option key={index} value={index}>
-                      Speaker {index}
-                    </option>
-                  ))}
-                </select>
-                <small>This voice bundles several speakers. Preview to find one you like.</small>
-              </label>
-            ) : null}
-            <label>
-              Avatar preset
-              <div className={styles.avatarPresets}>
-                {AVATAR_PRESETS.map((preset) => (
-                  <button
-                    className={avatarUrl === preset.url ? styles.avatarPresetActive : styles.avatarPreset}
-                    key={preset.url}
-                    onClick={() => selectAvatarUrl(preset.url)}
-                    type="button"
-                  >
-                    <span className={styles.avatarPresetImage} style={{ backgroundImage: `url(${preset.thumbnail})` }} />
-                    <span>{preset.name}</span>
-                    <small>{preset.license}</small>
-                  </button>
-                ))}
+            )}
+            {canSuggest && prompts.length > 0 && (
+              <div className={styles.prompts}>
+                <h3>Try asking</h3>
+                {prompts.map(({ text, source }) => {
+                  const Icon =
+                    source.slug === "flights"
+                      ? Plane
+                      : source.slug === "pizzeria"
+                        ? Pizza
+                        : source.slug === "clinic"
+                          ? Stethoscope
+                          : Headphones;
+                  return (
+                    <button type="button" key={text} onClick={() => void sendMessage(text, source)}>
+                      <Icon size={17} />
+                      <span>{text}</span>
+                      <ArrowUpRight size={16} />
+                    </button>
+                  );
+                })}
               </div>
-            </label>
-            <label>
-              Custom VRM URL
-              <input
-                value={avatarFileName ? "" : avatarUrl}
-                onChange={(event) => selectAvatarUrl(event.target.value)}
-                placeholder={avatarFileName ?? "Optional hosted .vrm URL"}
-              />
-            </label>
-            <label>
-              VRM file
-              <input type="file" accept=".vrm,model/gltf-binary" onChange={onAvatarFileChange} />
-            </label>
-            <label>
-              Gesture clip (.vrma)
-              <input type="file" accept=".vrma" onChange={onGestureFileChange} />
-              <small>
-                {gestureFileName
-                  ? `Playing ${gestureFileName}. Clear it to return to the built-in motion.`
-                  : "Optional. Without a clip the avatar uses built-in breathing and speech gestures."}
-              </small>
-            </label>
-            {gestureFileName ? (
-              <button type="button" className={styles.avatarPreset} onClick={() => selectGestureUrl("")}>
-                Clear gesture clip
-              </button>
-            ) : null}
+            )}
           </div>
-        ) : null}
-
-        <div className={styles.messages}>
-          {messages.length === 0 ? (
-            <div className={styles.empty}>Start a conversation by typing or using the microphone.</div>
-          ) : (
-            messages.map((message, index) => (
-              <article
-                key={`${message.role}-${index}`}
-                dir="auto"
-                className={message.role === "user" ? styles.userMessage : styles.assistantMessage}
-              >
-                {message.content}
-              </article>
-            ))
-          )}
-          {isLoading ? (
-            <div className={styles.loading}>
-              <Loader2 size={18} /> Waiting for LibertAI
-            </div>
-          ) : null}
-        </div>
-
-        {toolCalls.length > 0 ? (
-          <div className={styles.toolCalls}>
-            <strong>Looked up</strong>
-            {toolCalls.map((call, index) => (
-              <div key={`${call.name}-${index}`} className={styles.toolCall}>
-                <code>
-                  {call.name}({Object.values(call.arguments).join(", ")})
-                </code>
-                <span dir="auto">{call.result}</span>
-              </div>
-            ))}
-          </div>
-        ) : null}
-
-        {error ? (
-          <div className={styles.error} dir="auto">
-            {error}
-          </div>
-        ) : null}
-
-        <form className={styles.composer} onSubmit={onSubmit}>
-          <div className={styles.composerInput}>
-            <button
-              className={styles.iconButton}
-              type="button"
-              onClick={toggleListening}
-              disabled={!canListen || isLoading}
-              title={
-                canListen
-                  ? isListening
-                    ? "Stop recording and send"
-                    : "Start recording (click again to send)"
-                  : "Speech recognition unavailable"
-              }
-            >
-              {isListening ? <MicOff size={20} /> : <Mic size={20} />}
-              {isListening ? <span ref={micDotRef} className={styles.micDot} aria-hidden="true" /> : null}
-            </button>
+          <form className={styles.composer} onSubmit={onSubmit}>
             <textarea
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
-              placeholder="Message the avatar"
+              maxLength={16000}
+              aria-label={`Message ${name}`}
+              placeholder={isListening ? "Listening…" : `Message ${name}…`}
               dir="auto"
               rows={2}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey) {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
                   void sendMessage(draft);
                 }
               }}
             />
-            <button className={styles.sendButton} type="submit" disabled={isLoading || !draft.trim()} title="Send">
-              <Send size={20} />
-            </button>
-          </div>
-
-          <div className={styles.composerActions}>
-            <div className={styles.speedControl} role="group" aria-label="Speech speed">
-              {SPEECH_SPEEDS.map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  className={option === speed ? styles.speedOptionActive : styles.speedOption}
-                  onClick={() => setSpeed(option)}
-                  title={`Speak at ${option}x`}
+            <div className={styles.actions}>
+              <label className={styles.speed}>
+                <AudioLines size={17} />
+                <select
+                  aria-label="Speech speed"
+                  value={speed}
+                  onChange={(event) => setSpeed(Number(event.target.value))}
                 >
-                  {option}x
+                  {Array.from(new Set([...SPEECH_SPEEDS, speed]))
+                    .sort((a, b) => a - b)
+                    .map((option) => (
+                      <option key={option} value={option}>
+                        {option}x
+                      </option>
+                    ))}
+                </select>
+                <ChevronDown size={14} />
+              </label>
+              {isSpeaking && (
+                <button type="button" onClick={stopSpeaking} title="Stop speaking">
+                  <Square size={15} />
+                </button>
+              )}
+              <button
+                className={styles.mic}
+                type="button"
+                onClick={toggleListening}
+                aria-label={micLabel}
+                disabled={!canListen || isLoading}
+                title={micLabel}
+              >
+                {isListening ? (
+                  <>
+                    <MicOff size={20} />
+                    <span ref={micDotRef} className={styles.micDot} />
+                  </>
+                ) : (
+                  <Mic size={20} />
+                )}
+              </button>
+              {isLoading ? (
+                <button
+                  className={styles.send}
+                  type="button"
+                  title="Stop response"
+                  onClick={() => pending.current?.abort()}
+                >
+                  <Square size={16} fill="currentColor" />
+                </button>
+              ) : (
+                <button className={styles.send} type="submit" disabled={!draft.trim()} title="Send message">
+                  <ArrowUp size={21} strokeWidth={2.25} />
+                </button>
+              )}
+            </div>
+          </form>
+        </aside>
+      </div>
+      <dialog ref={dialog} className={styles.dialog} aria-label="Settings">
+        <header className={styles.panelHead}>
+          <h2>
+            <Settings size={18} />
+            Settings
+          </h2>
+          <button type="button" title="Close settings" onClick={() => dialog.current?.close()}>
+            <X size={20} />
+          </button>
+        </header>
+        <div className={styles.settings}>
+          {active ? (
+            <p className={styles.settingsNote}>
+              This scenario&apos;s persona, rules and dataset are configured on the server.{" "}
+              <Link href={`/scenarios/${active.slug}`}>Edit the scenario</Link>.
+            </p>
+          ) : (
+            <label>
+              Persona
+              <textarea
+                maxLength={3800}
+                value={persona}
+                onChange={(event) => setPersona(event.target.value)}
+                rows={3}
+              />
+            </label>
+          )}
+          <label>
+            Model
+            <input
+              maxLength={128}
+              value={model}
+              placeholder="Server default"
+              onChange={(event) => setModel(event.target.value)}
+            />
+          </label>
+          <label>
+            BYO LibertAI key
+            <input
+              value={apiKey}
+              onChange={(event) => setApiKey(event.target.value)}
+              type="password"
+              autoComplete="off"
+            />
+          </label>
+          <label>
+            Language
+            <select
+              value={language}
+              onChange={(event) => {
+                setLanguage(event.target.value);
+                setVoiceUri("");
+                setServerVoiceId("");
+                setSpeaker(0);
+              }}
+            >
+              {languages.map((tag) => {
+                const label = languageLabel(tag);
+                return (
+                  <option key={tag} value={tag}>
+                    {label === tag ? tag : `${label} (${tag})`}
+                  </option>
+                );
+              })}
+            </select>
+            <small>Sets speech and dictation. Each scenario controls its own reply language.</small>
+          </label>
+          <label>
+            Speech engine
+            <select value={preferred} onChange={(event) => setEnginePreference(event.target.value as Engine)}>
+              <option value="browser">Browser voices{canSpeak ? "" : " (unavailable)"}</option>
+              <option value="server">Server voices (Piper)</option>
+            </select>
+            {preferred === "browser" && engine === "server" ? (
+              <small>
+                {canSpeak
+                  ? `This browser has no ${languageLabel(language)} voice, so the server engine is used instead.`
+                  : "This browser reports no voices, so the server engine is used instead."}
+              </small>
+            ) : preferred === "server" && engine === "browser" ? (
+              <small>No Piper voice for this language. Using the browser if available.</small>
+            ) : null}
+          </label>
+          <label>
+            Voice
+            <div className={styles.voicePicker}>
+              {engine === "browser" ? (
+                <select
+                  value={selectedVoice?.voiceURI ?? ""}
+                  onChange={(event) => setVoiceUri(event.target.value)}
+                  disabled={browserVoicesForLanguage.length === 0}
+                >
+                  {browserVoicesForLanguage.length > 0 ? (
+                    browserVoicesForLanguage.map((voice) => (
+                      <option key={voice.voiceURI} value={voice.voiceURI}>
+                        {voice.name} — {voice.lang}
+                        {voice.localService ? "" : " (network)"}
+                      </option>
+                    ))
+                  ) : (
+                    <option value="">No voices detected</option>
+                  )}
+                </select>
+              ) : (
+                <select
+                  value={selectedServerVoice?.id ?? ""}
+                  onChange={(event) => {
+                    setServerVoiceId(event.target.value);
+                    setSpeaker(0);
+                  }}
+                  disabled={serverVoicesForLanguage.length === 0}
+                >
+                  {serverVoicesForLanguage.length > 0 ? (
+                    serverVoicesForLanguage.map((voice) => (
+                      <option key={voice.id} value={voice.id}>
+                        {voice.name} — {voice.quality}
+                        {voice.speakers > 1 ? ` (${voice.speakers} speakers)` : ""}
+                      </option>
+                    ))
+                  ) : (
+                    <option value="">No server voices for this language</option>
+                  )}
+                </select>
+              )}
+              <button
+                type="button"
+                onClick={() => utter(voicePreviewText(language))}
+                disabled={engine === "browser" ? !selectedVoice : !selectedServerVoice}
+              >
+                Preview
+              </button>
+            </div>
+          </label>
+          {engine === "server" && (selectedServerVoice?.speakers ?? 1) > 1 ? (
+            <label>
+              Speaker
+              <select value={speaker} onChange={(event) => setSpeaker(Number(event.target.value))}>
+                {Array.from({ length: selectedServerVoice?.speakers ?? 1 }, (_, index) => (
+                  <option key={index} value={index}>
+                    Speaker {index}
+                  </option>
+                ))}
+              </select>
+              <small>This voice bundles several speakers. Preview to find one you like.</small>
+            </label>
+          ) : null}
+          <label>
+            VRM avatar presets
+            <div className={styles.avatarPresets}>
+              {AVATAR_PRESETS.map((preset) => (
+                <button
+                  className={avatarUrl === preset.url ? styles.avatarPresetActive : styles.avatarPreset}
+                  key={preset.url}
+                  onClick={() => selectAvatarUrl(preset.url)}
+                  type="button"
+                >
+                  <span
+                    className={styles.avatarPresetImage}
+                    style={{ backgroundImage: `url(${preset.thumbnail})` }}
+                  />
+                  <span>{preset.name}</span>
+                  <small>{preset.license}</small>
                 </button>
               ))}
             </div>
-            <button
-              className={styles.iconButton}
-              type="button"
-              onClick={stopSpeaking}
-              disabled={!isSpeaking}
-              title="Stop speaking"
-            >
-              <Square size={20} />
+          </label>
+          <label>
+            Custom VRM URL
+            <input
+              value={avatarFileName || portrait ? "" : avatarUrl}
+              onChange={(event) => selectAvatarUrl(event.target.value)}
+              placeholder={avatarFileName ?? "Optional hosted .vrm URL"}
+            />
+          </label>
+          <label>
+            VRM file
+            <input type="file" accept=".vrm,model/gltf-binary" onChange={onAvatarFileChange} />
+          </label>
+          <label>
+            VRM gesture clip (.vrma)
+            <input type="file" accept=".vrma" onChange={onGestureFileChange} />
+            <small>
+              {gestureFileName
+                ? `Playing ${gestureFileName}. Clear it to return to the built-in motion.`
+                : "Optional motion for VRM avatars. Built-in 3D humans use their own animation."}
+            </small>
+          </label>
+          {gestureFileName ? (
+            <button type="button" className={styles.avatarPreset} onClick={() => selectGestureUrl("")}>
+              Clear gesture clip
             </button>
-            <button
-              className={styles.iconButton}
-              type="button"
-              onClick={() => setVoiceEnabled((value) => !value)}
-              disabled={!canPlayVoice}
-              title={canPlayVoice ? (voiceEnabled ? `Voice on (${engine})` : "Voice off") : "No speech voices available"}
-            >
-              {voiceEnabled && canPlayVoice ? <Volume2 size={20} /> : <VolumeX size={20} />}
-            </button>
-          </div>
-        </form>
-      </aside>
+          ) : null}
+        </div>
+      </dialog>
     </main>
   );
-}
-
-function CameraRig() {
-  const camera = useThree((state) => state.camera);
-
-  useEffect(() => {
-    camera.lookAt(0, 0.25, 0);
-  }, [camera]);
-
-  return null;
-}
-
-function VrmAvatar({
-  url,
-  speaking,
-  mouthShapes,
-  gestureUrl,
-  onGestureError
-}: {
-  url: string;
-  speaking: boolean;
-  mouthShapes: () => Record<string, number> | null;
-  gestureUrl: string;
-  onGestureError: (message: string) => void;
-}) {
-  const group = useRef<Group>(null);
-  const camera = useThree((state) => state.camera);
-  const face = useRef<FaceState>({ shapes: { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 }, blink: 0, nextBlink: 2 });
-  const [mixer, setMixer] = useState<AnimationMixer | null>(null);
-  const gltf = useGLTF(
-    url,
-    undefined,
-    undefined,
-    (loader) => {
-      loader.register((parser) => new VRMLoaderPlugin(parser as never) as never);
-    }
-  );
-  const vrm = gltf.userData.vrm as VRM | undefined;
-
-  useEffect(() => {
-    if (vrm?.lookAt) {
-      vrm.lookAt.target = camera;
-    }
-  }, [vrm, camera]);
-
-  useEffect(() => {
-    if (!vrm || !gestureUrl.trim()) {
-      setMixer(null);
-      return;
-    }
-
-    let cancelled = false;
-    loadGestureClip(gestureUrl, vrm)
-      .then((clip) => {
-        if (cancelled) {
-          return;
-        }
-        if (!clip) {
-          onGestureError("That .vrma file contains no animation.");
-          return;
-        }
-        const nextMixer = new AnimationMixer(vrm.scene);
-        nextMixer.clipAction(clip).play();
-        setMixer(nextMixer);
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          onGestureError(err instanceof Error ? err.message : "Could not load the gesture clip.");
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [vrm, gestureUrl, onGestureError]);
-
-  useFrame((state, delta) => {
-    if (group.current) {
-      group.current.rotation.y = Math.sin(state.clock.elapsedTime * 0.4) * 0.08;
-    }
-    if (!vrm) {
-      return;
-    }
-
-    // A loaded clip owns the humanoid rig; the procedural pose would fight it.
-    if (mixer) {
-      mixer.update(delta);
-    } else {
-      applyIdlePose(vrm, state.clock.elapsedTime, speaking);
-    }
-    vrm.update(delta);
-
-    const expression = vrm.expressionManager;
-    if (!expression) {
-      return;
-    }
-
-    const target = mouthShapes() ?? (speaking ? talkingFallback(state.clock.elapsedTime) : CLOSED_MOUTH);
-    for (const shape of VISEME_SHAPES) {
-      // Damp toward the target so phoneme changes read as motion, not as flicker.
-      const current = face.current.shapes[shape] ?? 0;
-      const next = current + ((target[shape] ?? 0) - current) * Math.min(1, delta * 22);
-      face.current.shapes[shape] = next;
-      expression.setValue(shape, next);
-    }
-
-    expression.setValue("blink", advanceBlink(face.current, delta));
-  });
-
-  if (!vrm) {
-    return null;
-  }
-
-  return <primitive ref={group} object={vrm.scene} position={[0, -0.95, 0]} />;
-}
-
-type FaceState = {
-  shapes: Record<string, number>;
-  blink: number;
-  nextBlink: number;
-};
-
-const CLOSED_MOUTH: Record<string, number> = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
-const BLINK_DURATION = 0.13;
-
-function talkingFallback(elapsed: number): Record<string, number> {
-  return { ...CLOSED_MOUTH, aa: 0.65 + Math.sin(elapsed * 16) * 0.25 };
-}
-
-/** Advance the blink clock, returning the eyelid weight for this frame. */
-function advanceBlink(face: FaceState, delta: number): number {
-  face.nextBlink -= delta;
-  if (face.nextBlink <= 0) {
-    face.blink = BLINK_DURATION;
-    face.nextBlink = 2 + Math.random() * 4;
-  }
-
-  if (face.blink <= 0) {
-    return 0;
-  }
-
-  face.blink = Math.max(0, face.blink - delta);
-  // Triangular envelope: lids close and reopen across the blink window.
-  const progress = 1 - face.blink / BLINK_DURATION;
-  return 1 - Math.abs(progress * 2 - 1);
-}
-
-function FallbackPortrait({ speaking }: { speaking: boolean }) {
-  return (
-    <div className={styles.domAvatar} aria-hidden="true">
-      <div className={styles.domAvatarBody} />
-      <div className={styles.domAvatarNeck} />
-      <div className={styles.domAvatarHead}>
-        <span className={styles.domAvatarEye} />
-        <span className={styles.domAvatarEye} />
-        <span className={speaking ? styles.domAvatarMouthSpeaking : styles.domAvatarMouth} />
-      </div>
-    </div>
-  );
-}
-
-class AvatarErrorBoundary extends Component<
-  { children: ReactNode; fallback: ReactNode; resetKey: string },
-  { hasError: boolean; resetKey: string }
-> {
-  state = { hasError: false, resetKey: this.props.resetKey };
-
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-
-  static getDerivedStateFromProps(
-    props: { resetKey: string },
-    state: { hasError: boolean; resetKey: string }
-  ) {
-    if (props.resetKey !== state.resetKey) {
-      return { hasError: false, resetKey: props.resetKey };
-    }
-    return null;
-  }
-
-  render() {
-    return this.state.hasError ? this.props.fallback : this.props.children;
-  }
-}
-
-function AvatarPoster({ preset }: { preset?: (typeof AVATAR_PRESETS)[number] }) {
-  return (
-    <div className={styles.avatarPoster} aria-label={preset ? `${preset.name} avatar preview` : "Avatar preview"}>
-      {preset ? (
-        <>
-          <div className={styles.avatarPosterImage} style={{ backgroundImage: `url(${preset.thumbnail})` }} />
-          <div className={styles.avatarPosterMeta}>
-            <strong>{preset.name}</strong>
-            <span>{preset.license} VRM asset</span>
-          </div>
-        </>
-      ) : (
-        <FallbackPortrait speaking={false} />
-      )}
-    </div>
-  );
-}
-
-function applyIdlePose(vrm: VRM, elapsed: number, speaking: boolean) {
-  const breath = Math.sin(elapsed * 1.8) * 0.035;
-  const listen = Math.sin(elapsed * 0.7) * 0.025;
-
-  // Beat gestures: overlapping slow waves so the arms never repeat on an obvious loop,
-  // with the two sides offset so they do not move as a mirrored pair.
-  const emphasis = speaking ? 1 : 0.12;
-  const beat = Math.sin(elapsed * 4.2) * 0.6 + Math.sin(elapsed * 2.3 + 1.1) * 0.4;
-  const leftBeat = beat * emphasis * 0.14;
-  const rightBeat = (Math.sin(elapsed * 3.7 + 2.4) * 0.6 + Math.sin(elapsed * 2.1) * 0.4) * emphasis * 0.14;
-  const nod = speaking ? Math.sin(elapsed * 3.1) * 0.05 : 0;
-  const sway = Math.sin(elapsed * 0.9) * 0.02 * (speaking ? 1.6 : 1);
-
-  idlePoseQuaternions.hips.setFromEuler(new Euler(0, listen * 0.25, sway * 0.5));
-  idlePoseQuaternions.spine.setFromEuler(new Euler(breath * 0.35, sway, 0));
-  idlePoseQuaternions.chest.setFromEuler(new Euler(breath, listen * 0.2 + sway * 0.5, 0));
-  idlePoseQuaternions.neck.setFromEuler(new Euler(-0.02 + breath * 0.2 + nod * 0.5, listen * 0.45, 0));
-  idlePoseQuaternions.head.setFromEuler(
-    new Euler(0.035 + breath * 0.18 + nod, listen + sway * 0.6, Math.sin(elapsed * 0.55) * 0.018)
-  );
-
-  idlePoseQuaternions.leftShoulder.setFromEuler(new Euler(0, 0, -0.08 - leftBeat * 0.3));
-  idlePoseQuaternions.rightShoulder.setFromEuler(new Euler(0, 0, 0.08 + rightBeat * 0.3));
-  idlePoseQuaternions.leftUpperArm.setFromEuler(new Euler(0.06 + leftBeat * 0.5, 0.05, -1.05 + leftBeat));
-  idlePoseQuaternions.rightUpperArm.setFromEuler(new Euler(0.06 + rightBeat * 0.5, -0.05, 1.05 - rightBeat));
-  idlePoseQuaternions.leftLowerArm.setFromEuler(new Euler(0.04, 0.08 + leftBeat * 1.6, -0.32 - leftBeat * 0.8));
-  idlePoseQuaternions.rightLowerArm.setFromEuler(new Euler(0.04, -0.08 - rightBeat * 1.6, 0.32 + rightBeat * 0.8));
-  idlePoseQuaternions.leftHand.setFromEuler(new Euler(0.04 + leftBeat, 0.02, -0.08));
-  idlePoseQuaternions.rightHand.setFromEuler(new Euler(0.04 + rightBeat, -0.02, 0.08));
-
-  const pose: VRMPose = {
-    hips: { rotation: idlePoseQuaternions.hips.toArray() },
-    spine: { rotation: idlePoseQuaternions.spine.toArray() },
-    chest: { rotation: idlePoseQuaternions.chest.toArray() },
-    neck: { rotation: idlePoseQuaternions.neck.toArray() },
-    head: { rotation: idlePoseQuaternions.head.toArray() },
-    leftShoulder: { rotation: idlePoseQuaternions.leftShoulder.toArray() },
-    rightShoulder: { rotation: idlePoseQuaternions.rightShoulder.toArray() },
-    leftUpperArm: { rotation: idlePoseQuaternions.leftUpperArm.toArray() },
-    rightUpperArm: { rotation: idlePoseQuaternions.rightUpperArm.toArray() },
-    leftLowerArm: { rotation: idlePoseQuaternions.leftLowerArm.toArray() },
-    rightLowerArm: { rotation: idlePoseQuaternions.rightLowerArm.toArray() },
-    leftHand: { rotation: idlePoseQuaternions.leftHand.toArray() },
-    rightHand: { rotation: idlePoseQuaternions.rightHand.toArray() }
-  };
-
-  vrm.humanoid?.setNormalizedPose(pose);
-}
-
-function canUseWebgl() {
-  if (typeof document === "undefined") {
-    return false;
-  }
-
-  const canvas = document.createElement("canvas");
-  return Boolean(canvas.getContext("webgl2") ?? canvas.getContext("webgl"));
 }
 
 function getSpeechRecognition() {

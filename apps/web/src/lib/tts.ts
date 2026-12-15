@@ -25,10 +25,18 @@ export function voicePreviewText(language: string): string {
   return VOICE_PREVIEWS[base] ?? VOICE_PREVIEWS.en!;
 }
 
+const languageNames =
+  typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames(["en"], { type: "language" }) : null;
+
 export function languageLabel(language: string): string {
   const base = language.split(/[-_]/)[0] ?? language;
-  const names = new Intl.DisplayNames(["en"], { type: "language" });
-  return names.of(base) ?? language;
+  try {
+    return languageNames?.of(base) ?? language;
+  } catch (error) {
+    // Speech engines can report nonstandard tags such as "piqd".
+    if (error instanceof RangeError) return language;
+    throw error;
+  }
 }
 
 export async function fetchServerVoices(apiBaseUrl: string): Promise<ServerVoice[]> {
@@ -50,6 +58,7 @@ export type SynthesizeInput = {
 };
 
 export type Viseme = {
+  phoneme?: string;
   viseme: string;
   weight: number;
   start: number;

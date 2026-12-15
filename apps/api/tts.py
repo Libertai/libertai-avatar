@@ -40,6 +40,7 @@ class VoicesResponse(BaseModel):
 
 
 class VisemeFrame(BaseModel):
+    phoneme: str
     viseme: str
     weight: float
     start: float

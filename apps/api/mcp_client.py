@@ -15,13 +15,12 @@ arbitrary processes on the API host and requests to arbitrary internal addresses
 
 from __future__ import annotations
 
-import json
+import asyncio
 import os
 import re
 import sys
 import time
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any
 
 from mcp import ClientSession, StdioServerParameters
@@ -61,17 +60,21 @@ async def _session(server: dict[str, Any]):
     headers = _resolve_secrets(server.get("headers", {}))
 
     if transport in ("http", "streamable-http"):
-        async with streamablehttp_client(_resolve_secrets(server["url"]), headers=headers) as (read, write, _):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                yield session
+        async with (
+            streamablehttp_client(_resolve_secrets(server["url"]), headers=headers) as (read, write, _),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            yield session
         return
 
     if transport == "sse":
-        async with sse_client(_resolve_secrets(server["url"]), headers=headers) as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                yield session
+        async with (
+            sse_client(_resolve_secrets(server["url"]), headers=headers) as (read, write),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            yield session
         return
 
     if transport != "stdio":
@@ -87,10 +90,12 @@ async def _session(server: dict[str, Any]):
         args=server.get("args", []),
         env={**os.environ, **_resolve_secrets(server.get("env", {}))},
     )
-    async with stdio_client(params) as (read, write):
-        async with ClientSession(read, write) as session:
-            await session.initialize()
-            yield session
+    async with (
+        stdio_client(params) as (read, write),
+        ClientSession(read, write) as session,
+    ):
+        await session.initialize()
+        yield session
 
 
 async def discover_tools(name: str, force: bool = False) -> list[dict[str, Any]]:
@@ -107,7 +112,7 @@ async def _discover(name: str, server: dict[str, Any], force: bool = False) -> l
     if not force and cached and time.monotonic() - cached[0] < DISCOVERY_TTL_SECONDS:
         return cached[1]
 
-    async with _session(server) as session:
+    async with asyncio.timeout(TOOL_TIMEOUT_SECONDS), _session(server) as session:
         listed = await session.list_tools()
 
     tools = [
@@ -179,6 +184,8 @@ async def call_tool(server_names: list[str], tool_name: str, arguments: dict[str
         async with _session(server) as session:
             result = await session.call_tool(tool_name, arguments)
 
+        if getattr(result, "isError", False):
+            raise ValueError("MCP server reported a tool error.")
         parts = [block.text for block in result.content if getattr(block, "type", None) == "text"]
         return "\n".join(parts) if parts else "The tool returned no output."
 

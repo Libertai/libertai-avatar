@@ -1,5 +1,6 @@
 "use client";
 
+import { builtInAvatar, humanPreview, portraitFor, portraitUrl } from "../../lib/portraits";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -109,6 +110,7 @@ export default function ScenariosPage() {
           {scenarios.map((scenario) => (
             <article className={styles.card} key={scenario.slug}>
               <div className={styles.cardTop}>
+                <ScenarioFace scenario={scenario} />
                 <h2>{scenario.name}</h2>
                 {!scenario.published ? <span className={`${styles.tag} ${styles.tagDraft}`}>Draft</span> : null}
               </div>
@@ -194,4 +196,13 @@ function AdminTokenBar({ onSaved }: { onSaved: () => void }) {
       </label>
     </div>
   );
+}
+
+
+function ScenarioFace({scenario}: {scenario: Scenario}) {
+  const avatar = scenario.avatar || process.env.NEXT_PUBLIC_DEFAULT_VRM_URL || `human:${portraitFor(scenario.slug)}`;
+  const portrait = builtInAvatar(avatar);
+  const preview = avatar.startsWith("human:") ? humanPreview : portraitUrl;
+  return portrait ? <span className={styles.face} title={portrait.name}
+    style={{ backgroundImage: `url(${preview(portrait.id)})` }} /> : null;
 }

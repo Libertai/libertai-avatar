@@ -29,6 +29,10 @@ describe("toBcp47", () => {
 });
 
 describe("languageLabel", () => {
+  it.each(["piqd", "piqd-US", "123", ""])("preserves unsupported voice tag %j", (tag) => {
+    expect(languageLabel(tag)).toBe(tag);
+  });
+
   it("names the base language", () => {
     expect(languageLabel("ar-JO")).toBe("Arabic");
     expect(languageLabel("de_DE")).toBe("German");

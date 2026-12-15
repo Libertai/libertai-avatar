@@ -6,10 +6,11 @@
     "dev": "next dev",
     "start": "next start",
     "build": "next build",
-    "lint": "next lint",
+    "lint": "eslint src",
     "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^5.3.2",
     "@pixiv/three-vrm": "^3.5.5",
     "@pixiv/three-vrm-animation": "^3.5.5",
     "@react-three/drei": "^10.0.7",
@@ -28,6 +29,8 @@
     "eslint": "^9.27.0",
     "eslint-config-next": "^15.3.2",
     "jsdom": "^26.1.0",
+    "sharp": "^0.35.4",
+    "three-mesh-bvh": "^0.8.3",
     "typescript": "^5.8.3",
     "vitest": "^3.1.3"
   }

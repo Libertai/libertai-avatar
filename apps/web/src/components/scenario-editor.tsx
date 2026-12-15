@@ -1,5 +1,6 @@
 "use client";
 
+import { PORTRAITS } from "../lib/portraits";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -196,13 +197,18 @@ export default function ScenarioEditor({ initial }: { initial?: Scenario }) {
         </div>
 
         <label className={styles.field}>
-          Avatar VRM URL
+          3D human, portrait or VRM URL
           <input
             className={styles.mono}
+            list="portraits"
             value={scenario.avatar ?? ""}
             onChange={(event) => update({ avatar: event.target.value || null })}
             placeholder="Leave empty for the default avatar"
           />
+          <datalist id="portraits">
+            {PORTRAITS.map(({id, name}) => <option value={`human:${id}`} key={`human:${id}`}>{name} (3D)</option>)}
+            {PORTRAITS.map(({id, name}) => <option value={`portrait:${id}`} key={id}>{name} (portrait)</option>)}
+          </datalist>
         </label>
 
         <label className={styles.field}>

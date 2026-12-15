@@ -6,6 +6,7 @@ export type ScenarioSummary = {
   voice: string | null;
   avatar: string | null;
   greeting: string;
+  suggestions?: string[];
   speed: number;
 };
 

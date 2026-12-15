@@ -36,6 +36,7 @@ class Viseme(NamedTuple):
     weight: float
     start: float
     end: float
+    phoneme: str
 
 
 def _shape_for(phoneme: str) -> tuple[str, float]:
@@ -72,7 +73,8 @@ def to_visemes(alignments: Iterable, sample_rate: int) -> list[Viseme]:
     for alignment in alignments:
         duration = alignment.num_samples / sample_rate
         viseme, weight = _shape_for(alignment.phoneme)
-        timeline.append(Viseme(viseme=viseme, weight=weight, start=elapsed, end=elapsed + duration))
+        # Keep the original IPA for rigs with independent consonant and jaw controls.
+        timeline.append(Viseme(viseme, weight, elapsed, elapsed + duration, alignment.phoneme))
         elapsed += duration
 
     return timeline

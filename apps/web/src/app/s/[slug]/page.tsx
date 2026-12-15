@@ -30,5 +30,5 @@ export default function ScenarioPage({ params }: { params: Promise<{ slug: strin
     return <main className={styles.shell} />;
   }
 
-  return <AvatarChat scenario={scenario} />;
+  return <AvatarChat key={scenario.slug} scenario={scenario} />;
 }
